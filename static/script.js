@@ -147,6 +147,6 @@ $('startOver').addEventListener('click',()=>{
   version++;clearUpload();$('photoInput').value='';$('fileName').textContent='';
   $('size').value='35x45';document.querySelector('input[name="background"][value="blue"]').checked=true;
   for(const id of ['smooth','brightness']){$(id).value=0;$(id+'Value').textContent='0%';}
-  $('autoEnhance').checked=false;$('processStatus').textContent='';step(1);
+  $('autoEnhance').checked=true;$('processStatus').textContent='';step(1);
 });
 step(1);
