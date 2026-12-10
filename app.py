@@ -84,25 +84,40 @@ def skin_mask(image):
     return mask.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(1.2))
 
 
-def enhance_portrait(image):
-    """Balance face lighting and gently reduce excessive red chroma."""
-    alpha = image.getchannel("A")
-    rgb = image.convert("RGB")
-    mask = skin_mask(image)
-    core = alpha.point(lambda a: 255 if a >= 240 else 0)
-    if not core.getbbox():
+def enhance_portrait(image, strength=65):
+    """Adaptive skin-only relighting and shine reduction; preserve geometry."""
+    if not strength:
         return image
-    if mask.getbbox():
-        luminance = ImageStat.Stat(rgb.convert("L"), mask=mask).mean[0]
-        # Lift darker midtones modestly without lightening natural complexion aggressively.
-        gain = max(.94, min(1.12, 128/max(1,luminance))) if luminance < 128 else 1.0
-        lit = ImageEnhance.Brightness(rgb).enhance(gain)
-        lum, cb, cr = lit.convert("YCbCr").split()
-        cr = cr.point(lambda v: round(v - min(9, max(0,v-148)*.25)))
-        corrected = Image.merge("YCbCr", (lum,cb,cr)).convert("RGB")
-        rgb = Image.composite(corrected, rgb, mask)
-    # No global saturation boost: it can exaggerate redness.
-    result = rgb.convert("RGBA")
+    alpha = image.getchannel("A")
+    original = image.convert("RGB")
+    mask = skin_mask(image)
+    if not mask.getbbox():
+        return image
+    amount = strength / 100
+    lum, cb, cr = original.convert("YCbCr").split()
+    # Estimate broad facial lighting from weighted skin pixels only.
+    radius = max(3, image.width / 18)
+    weights = mask.filter(ImageFilter.GaussianBlur(radius))
+    local = ImageChops.multiply(lum, mask).filter(ImageFilter.GaussianBlur(radius))
+    mean = ImageStat.Stat(lum, mask=mask).mean[0]
+    adjusted = lum.copy()
+    lp, wp, mp, dest = lum.load(), weights.load(), local.load(), adjusted.load()
+    for y in range(image.height):
+        for x in range(image.width):
+            value, weight = lp[x, y], wp[x, y]
+            if weight < 20:
+                continue
+            illumination = min(255, mp[x, y] * 255 / weight)
+            # Lift shadowed areas relative to the person's own skin luminance.
+            shadow = min(22, max(0, mean - illumination) * .55)
+            lift = min(9, max(0, 120 - mean) * .25)
+            # Reduce locally bright reflections without flattening all highlights.
+            shine = min(16, max(0, value - illumination - 12) * .35)
+            dest[x, y] = max(0, min(255, round(value + shadow + lift - shine)))
+    cr = cr.point(lambda v: round(v - min(9, max(0, v-148)*.25)))
+    corrected = Image.merge("YCbCr", (adjusted, cb, cr)).convert("RGB")
+    blend = mask.point(lambda v: round(v * amount))
+    result = Image.composite(corrected, original, blend).convert("RGBA")
     result.putalpha(alpha)
     return result
 
@@ -198,7 +213,7 @@ def crop_around_face(image, dimensions, face, zoom, shift_x, shift_y):
                                         round(left + crop_width), round(top + crop_height)))
     return framed.resize(dimensions, Image.Resampling.LANCZOS)
 
-def make_photo(data, background, size_key, smooth=0, brightness=0, face=None, zoom=100, shift_x=0, shift_y=0, auto_enhance=False, manual_crop=False):
+def make_photo(data, background, size_key, smooth=0, brightness=0, face=None, zoom=100, shift_x=0, shift_y=0, auto_enhance=False, manual_crop=False, beauty=65):
     if background not in COLORS or size_key not in SIZES:
         raise ValueError("Choose a valid background color and photo size.")
     try:
@@ -213,6 +228,7 @@ def make_photo(data, background, size_key, smooth=0, brightness=0, face=None, zo
         raise ValueError("Please upload an image under 25 megapixels.")
     smooth = adjustment(smooth, "Face smoothing", 0, 100)
     brightness = adjustment(brightness, "Brightness", -50, 50)
+    beauty = adjustment(beauty, "Enhancement strength", 0, 100)
     from rembg import remove
     cutout = remove(source.convert("RGBA"), session=background_session())
     if not isinstance(cutout, Image.Image):
@@ -223,14 +239,14 @@ def make_photo(data, background, size_key, smooth=0, brightness=0, face=None, zo
               if manual_crop else crop_around_face(cutout, dimensions, face, zoom, shift_x, shift_y)
               if face is not None else crop_head_and_chest(cutout, dimensions))
     fitted = refine_cutout_edges(fitted)
-    if auto_enhance:
-        fitted = enhance_portrait(fitted)
-        smooth = max(smooth, 48)
+    if auto_enhance and beauty:
+        fitted = enhance_portrait(fitted, beauty)
+        smooth = max(smooth, round(beauty * .75))
     fitted = soften_skin(fitted, smooth)
-    if auto_enhance:
+    if auto_enhance and beauty:
         alpha = fitted.getchannel("A")
         rgb = fitted.convert("RGB")
-        sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.9, percent=40, threshold=5))
+        sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.9, percent=round(beauty * .6), threshold=5))
         interior = alpha.point(lambda a: 255 if a >= 235 else 0).filter(ImageFilter.MinFilter(5))
         fitted = Image.composite(sharp, rgb, interior).convert("RGBA")
         fitted.putalpha(alpha)
@@ -283,7 +299,7 @@ def process():
                 raise ValueError("Invalid face coordinates.")
         if request.form.get("require_face") == "true" and face is None:
             raise ValueError("Face detection is required. Please upload a clear front-facing photo.")
-        photo = make_photo(data, background, size, smooth, brightness, face, zoom, shift_x, shift_y, request.form.get('auto_enhance') == 'true', request.form.get('manual_crop') == 'true')
+        photo = make_photo(data, background, size, smooth, brightness, face, zoom, shift_x, shift_y, request.form.get('auto_enhance') == 'true', request.form.get('manual_crop') == 'true', request.form.get('beauty', '65'))
     except ValueError as exc:
         return jsonify(error=str(exc)), 400
     except Exception as exc:
