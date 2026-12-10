@@ -15,7 +15,7 @@ class StudioWorkflowTest(unittest.TestCase):
         response = self.client.get('/')
         self.assertEqual(response.status_code, 200)
         for name in ('uploadNext', 'cropNext', 'backgroundNext', 'generate',
-                     'startOver', 'cropCanvas', 'processStatus', 'download'):
+                     'startOver', 'cropCanvas', 'processStatus', 'download', 'beauty', 'showBefore', 'showAfter'):
             self.assertIn(('id="' + name + '"').encode(), response.data)
 
     def test_manual_crop_outputs(self):
@@ -81,6 +81,17 @@ class StudioWorkflowTest(unittest.TestCase):
         before = image.getpixel((24, 20))
         after = result.getpixel((24, 20))
         self.assertLess(after[0]-after[1], before[0]-before[1])
+        self.assertEqual(result.getchannel('A').tobytes(), image.getchannel('A').tobytes())
+
+    def test_strength_zero_preserves_pixels(self):
+        image = Image.new('RGBA', (48, 48), (160, 95, 70, 255))
+        self.assertEqual(enhance_portrait(image, 0).tobytes(), image.tobytes())
+
+    def test_adaptive_shadows(self):
+        image = Image.new('RGBA', (80, 80), (180, 125, 100, 255))
+        image.paste((115, 75, 60, 255), (0, 0, 40, 80))
+        result = enhance_portrait(image, 100)
+        self.assertGreater(sum(result.getpixel((15, 25))[:3]), sum(image.getpixel((15, 25))[:3]))
         self.assertEqual(result.getchannel('A').tobytes(), image.getchannel('A').tobytes())
 
     def test_missing_photo(self):
