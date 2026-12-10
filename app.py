@@ -29,90 +29,102 @@ def adjustment(value, name, minimum, maximum):
     return number
 
 def refine_cutout_edges(image):
-    """Suppress faint background residue and decontaminate semi-transparent edges.
-    Run at final output resolution so hair erosion is bounded to about one pixel.
-    """
+    """Suppress matte residue, including near-opaque bright fringe, at output size."""
     image = image.convert("RGBA")
     alpha = image.getchannel("A")
     if alpha.getextrema()[0] == 255:
         return image
-    # Estimate nearby foreground colour using alpha-weighted local averages.
-    # Transparent background RGB must not bleed into the estimate.
-    core = alpha.point(lambda a: 255 if a >= 235 else 0)
-    weight = core.filter(ImageFilter.GaussianBlur(2))
-    channels = [
-        ImageChops.multiply(channel, core).filter(ImageFilter.GaussianBlur(2))
-        for channel in image.convert("RGB").split()
-    ]
     rgb = image.convert("RGB")
-    pixels = rgb.load()
-    weights = weight.load()
-    opacity = alpha.load()
-    blurred = [channel.load() for channel in channels]
+    # Sample only confident interior foreground, not contaminated boundary pixels.
+    core = alpha.point(lambda a: 255 if a >= 235 else 0).filter(ImageFilter.MinFilter(5))
+    weight = core.filter(ImageFilter.GaussianBlur(3))
+    channels = [ImageChops.multiply(c, core).filter(ImageFilter.GaussianBlur(3))
+                for c in rgb.split()]
+    pixels, weights, opacity = rgb.load(), weight.load(), alpha.load()
+    inner = core.load()
+    blurred = [c.load() for c in channels]
+    cleaned = alpha.point(lambda a: 0 if a <= 18 else min(255, round((a-18)*255/222)))
+    matte = cleaned.load()
     for y in range(image.height):
         for x in range(image.width):
             a, w = opacity[x, y], weights[x, y]
-            if 8 < a < 245 and w >= 12:
-                strength = min(0.85, (255 - a) / 180 + 0.15)
-                original = pixels[x, y]
-                nearby = [min(255, round(channel[x, y] * 255 / w)) for channel in blurred]
-                pixels[x, y] = tuple(round(v * (1 - strength) + n * strength)
-                                     for v, n in zip(original, nearby))
-    # Keep opaque interiors and fine hair; reduce only low-opacity fringe.
-    cleaned = alpha.point(lambda a: 0 if a <= 12 else min(255, round((a - 12) * 255 / 233)))
+            if a <= 18 or inner[x, y] or w < 10:
+                continue
+            original = pixels[x, y]
+            nearby = [min(255, round(c[x, y]*255/w)) for c in blurred]
+            # Stronger correction for unusually pale pixels adjacent to dark hair.
+            light = sum(original)/3
+            local = sum(nearby)/3
+            pale = max(original)-min(original) < 55
+            spill = pale and light > local+42 and local < 135
+            strength = min(.85, (255-a)/190+.12)
+            if spill:
+                strength = max(strength, .85)
+                matte[x, y] = round(matte[x, y]*.72)
+            if a < 245 or spill:
+                pixels[x, y] = tuple(round(v*(1-strength)+n*strength)
+                                     for v,n in zip(original, nearby))
     result = rgb.convert("RGBA")
     result.putalpha(cleaned)
     return result
 
 
+def skin_mask(image):
+    """Soft upper-portrait skin mask, excluding dark features and transparent edges."""
+    width, height = image.size
+    chroma = image.convert("RGB").convert("YCbCr").load()
+    alpha = image.getchannel("A").load()
+    mask = Image.new("L", image.size)
+    pixels = mask.load()
+    for y in range(int(height*.75)):
+        for x in range(width):
+            lum, cb, cr = chroma[x,y]
+            if alpha[x,y] >= 240 and 65 <= lum <= 240 and 77 <= cb <= 137 and 133 <= cr <= 180:
+                pixels[x,y] = 255
+    return mask.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(1.2))
+
+
 def enhance_portrait(image):
-    """Balanced light and colour without changing identity or facial geometry."""
+    """Balance face lighting and gently reduce excessive red chroma."""
     alpha = image.getchannel("A")
     rgb = image.convert("RGB")
-    core = alpha.point(lambda a: 255 if a >= 235 else 0)
+    mask = skin_mask(image)
+    core = alpha.point(lambda a: 255 if a >= 240 else 0)
     if not core.getbbox():
         return image
-    luminance = ImageStat.Stat(rgb.convert("L"), mask=core).mean[0]
-    if luminance < 115:
-        rgb = ImageEnhance.Brightness(rgb).enhance(min(1.18, 120 / max(1, luminance)))
-    elif luminance > 205:
-        rgb = ImageEnhance.Brightness(rgb).enhance(max(0.92, 198 / luminance))
-    # Contrast about foreground luminance, not transparent background pixels.
-    rgb = rgb.point(lambda v: max(0, min(255, round(luminance + (v - luminance) * 1.06))))
-    rgb = ImageEnhance.Color(rgb).enhance(1.04)
-    # Restrict enhancement to the foreground interior to avoid new edge halos.
-    interior = core.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.7))
-    result = Image.composite(rgb, image.convert("RGB"), interior).convert("RGBA")
+    if mask.getbbox():
+        luminance = ImageStat.Stat(rgb.convert("L"), mask=mask).mean[0]
+        # Lift darker midtones modestly without lightening natural complexion aggressively.
+        gain = max(.94, min(1.12, 128/max(1,luminance))) if luminance < 128 else 1.0
+        lit = ImageEnhance.Brightness(rgb).enhance(gain)
+        lum, cb, cr = lit.convert("YCbCr").split()
+        cr = cr.point(lambda v: round(v - min(9, max(0,v-148)*.25)))
+        corrected = Image.merge("YCbCr", (lum,cb,cr)).convert("RGB")
+        rgb = Image.composite(corrected, rgb, mask)
+    # No global saturation boost: it can exaggerate redness.
+    result = rgb.convert("RGBA")
     result.putalpha(alpha)
     return result
 
 
 def soften_skin(image, strength):
-    """Conservative skin-tone smoothing in the upper portrait; no face-shape changes."""
+    """Reduce small blemishes and uneven texture while retaining strong edges."""
     if not strength:
         return image
     image = image.convert("RGBA")
     rgb = image.convert("RGB")
-    # Work at a bounded resolution to keep serverless memory usage predictable.
-    ycbcr = rgb.convert("YCbCr")
-    pixels = ycbcr.load()
-    width, height = image.size
-    mask = Image.new("L", image.size, 0)
-    mask_pixels = mask.load()
-    alpha_pixels = image.getchannel("A").load()
-    # Limit to the upper portrait and plausible skin chroma; preserve eyes and sharp edges.
-    for y in range(int(height * 0.68)):
-        for x in range(width):
-            _y, cb, cr = pixels[x, y]
-            if 75 <= cb <= 135 and 130 <= cr <= 180 and _y > 45 and alpha_pixels[x, y] >= 235:
-                mask_pixels[x, y] = 255
-    mask = mask.filter(ImageFilter.GaussianBlur(radius=max(1, width // 180)))
-    softened = rgb.filter(ImageFilter.GaussianBlur(radius=max(0.8, width / 260)))
-    # Strongest slider value remains moderate to avoid an artificial appearance.
-    mask = mask.point(lambda p: round(p * (strength / 100) * 0.78))
-    blended = Image.composite(softened, rgb, mask).convert("RGBA")
-    blended.putalpha(image.getchannel("A"))
-    return blended
+    mask = skin_mask(image)
+    # Suppress smoothing at strong luminance boundaries (eyes, brows, beard).
+    lum = rgb.convert("L")
+    detail = ImageChops.difference(lum, lum.filter(ImageFilter.GaussianBlur(1.4)))
+    protect = detail.point(lambda v: max(0,255-12*v))
+    mask = ImageChops.multiply(mask, protect).point(lambda v: round(v*strength/100*.85))
+    softened = rgb.filter(ImageFilter.MedianFilter(3)).filter(
+        ImageFilter.GaussianBlur(max(.8,image.width/260)))
+    result = Image.composite(softened,rgb,mask).convert("RGBA")
+    result.putalpha(image.getchannel("A"))
+    return result
+
 
 def crop_head_and_chest(cutout, dimensions):
     """Frame head, shoulders and upper chest, even in seated/full-body images.
@@ -213,12 +225,12 @@ def make_photo(data, background, size_key, smooth=0, brightness=0, face=None, zo
     fitted = refine_cutout_edges(fitted)
     if auto_enhance:
         fitted = enhance_portrait(fitted)
-        smooth = max(smooth, 35)
+        smooth = max(smooth, 48)
     fitted = soften_skin(fitted, smooth)
     if auto_enhance:
         alpha = fitted.getchannel("A")
         rgb = fitted.convert("RGB")
-        sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.9, percent=65, threshold=4))
+        sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.9, percent=40, threshold=5))
         interior = alpha.point(lambda a: 255 if a >= 235 else 0).filter(ImageFilter.MinFilter(5))
         fitted = Image.composite(sharp, rgb, interior).convert("RGBA")
         fitted.putalpha(alpha)
@@ -230,7 +242,7 @@ def make_photo(data, background, size_key, smooth=0, brightness=0, face=None, zo
     backdrop = Image.new("RGBA", dimensions, COLORS[background])
     backdrop.alpha_composite(fitted)
     output = io.BytesIO()
-    backdrop.convert("RGB").save(output, format="JPEG", quality=94, dpi=(300, 300), optimize=True)
+    backdrop.convert("RGB").save(output, format="JPEG", quality=96, subsampling=0, dpi=(300, 300), optimize=True)
     output.seek(0)
     return output
 
