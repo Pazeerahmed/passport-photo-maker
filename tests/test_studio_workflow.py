@@ -4,7 +4,7 @@ import types
 import unittest
 from unittest.mock import patch
 from PIL import Image
-from app import app, background_session
+from app import app, background_session, refine_cutout_edges, enhance_portrait, soften_skin
 
 class StudioWorkflowTest(unittest.TestCase):
     def setUp(self):
@@ -46,6 +46,24 @@ class StudioWorkflowTest(unittest.TestCase):
                                 self.assertTrue(all(abs(a-b) <= 3 for a,b in zip(image.getpixel((0,0)), expected)))
         finally:
             background_session.cache_clear()
+
+    def test_edge_cleanup(self):
+        image = Image.new('RGBA', (40, 40), (255, 255, 255, 0))
+        image.paste((35, 25, 20, 255), (10, 10, 30, 30))
+        image.paste((230, 230, 230, 128), (9, 10, 10, 30))
+        result = refine_cutout_edges(image)
+        self.assertEqual(result.getpixel((20, 20)), (35, 25, 20, 255))
+        self.assertEqual(result.getpixel((0, 0))[3], 0)
+        self.assertLess(result.getpixel((9, 20))[0], 230)
+        self.assertGreater(result.getpixel((9, 20))[3], 0)
+
+    def test_enhancement_preserves_alpha_and_dimensions(self):
+        image = Image.new('RGBA', (40, 40), (0, 0, 0, 0))
+        image.paste((120, 85, 65, 255), (10, 10, 30, 30))
+        result = soften_skin(enhance_portrait(image), 35)
+        self.assertEqual(result.size, image.size)
+        self.assertEqual(result.getchannel('A').tobytes(), image.getchannel('A').tobytes())
+        self.assertGreater(result.getpixel((20, 20))[0], 120)
 
     def test_missing_photo(self):
         self.assertEqual(self.client.post('/api/process').status_code, 400)
