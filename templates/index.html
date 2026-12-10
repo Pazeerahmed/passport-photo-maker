@@ -11,7 +11,7 @@
 <header class="nav"><div class="brand"><span class="logo">▣</span> Passport<span>Studio</span></div><span class="nav-tag">FREE ONLINE TOOL</span></header>
 <main>
 <section class="hero"><span class="eyebrow">AI-POWERED PHOTO EDITOR</span><h1>Passport photos,<br><em>made simple.</em></h1><p>Crop your portrait, remove its background and download a high-quality passport-size photo.</p></section>
-<div class="steps" aria-label="Progress"><span class="active">1 Upload</span><span>2 Crop</span><span>3 Background</span><span>4 Generate</span><span>5 Download</span></div>
+<div class="steps" aria-label="Progress"><span class="active">1 Upload</span><span>2 Crop</span><span>3 Color</span><span>4 Generate</span><span>5 Download</span></div>
 <section class="studio" aria-label="Passport photo editor">
 <noscript>Enable JavaScript to use the photo editor.</noscript>
 <section class="editor" data-step="1">
@@ -34,10 +34,10 @@
 <div class="actions"><button class="secondary" data-back="2">Back</button><button class="primary" id="backgroundNext">Continue</button></div>
 </section>
 <section class="editor" data-step="4" hidden>
-<h2>4. Enhance and generate</h2><p>Optional adjustments. Keep your appearance natural for official photos.</p>
+<h2>4. Enhance and generate</h2><p>Improve skin texture, lighting and clarity. Turn enhancement off if your issuing authority prohibits retouching.</p>
 <div class="control-row"><label for="smooth">Skin smoothing <output id="smoothValue">0%</output></label><input type="range" id="smooth" min="0" max="100" value="0" step="5"></div>
 <div class="control-row"><label for="brightness">Brightness <output id="brightnessValue">0%</output></label><input type="range" id="brightness" min="-50" max="50" value="0" step="5"></div>
-<label><input type="checkbox" id="autoEnhance"> Automatic enhancement</label>
+<label><input type="checkbox" id="autoEnhance" checked> Natural face cleanup and lighting</label>
 <button id="generate" type="button">Generate passport photo</button>
 <p id="processStatus" role="status" aria-live="polite"></p>
 <div class="actions"><button class="secondary" data-back="3">Back</button></div>
