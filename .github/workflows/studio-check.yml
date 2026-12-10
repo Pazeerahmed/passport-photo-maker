@@ -1,0 +1,18 @@
+name: Studio regression checks
+on:
+  pull_request:
+  push:
+    branches: [main, 'fix/**']
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: pip install 'Flask>=3.1,<4' 'Pillow>=11,<13'
+      - run: python -m unittest discover -s tests -p test_studio_workflow.py -v
+      - run: node --check static/script.js
