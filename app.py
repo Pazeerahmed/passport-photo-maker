@@ -3,7 +3,7 @@ import os
 import tempfile
 from functools import lru_cache
 from flask import Flask, jsonify, render_template, request, send_file
-from PIL import Image, ImageOps, ImageEnhance, ImageFilter, ImageChops, UnidentifiedImageError
+from PIL import Image, ImageOps, ImageEnhance, ImageFilter, ImageChops, ImageStat, UnidentifiedImageError
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
@@ -28,6 +28,65 @@ def adjustment(value, name, minimum, maximum):
         raise ValueError(f"{name} must be between {minimum} and {maximum}.")
     return number
 
+def refine_cutout_edges(image):
+    """Suppress faint background residue and decontaminate semi-transparent edges.
+    Run at final output resolution so hair erosion is bounded to about one pixel.
+    """
+    image = image.convert("RGBA")
+    alpha = image.getchannel("A")
+    if alpha.getextrema()[0] == 255:
+        return image
+    # Estimate nearby foreground colour using alpha-weighted local averages.
+    # Transparent background RGB must not bleed into the estimate.
+    core = alpha.point(lambda a: 255 if a >= 235 else 0)
+    weight = core.filter(ImageFilter.GaussianBlur(2))
+    channels = [
+        ImageChops.multiply(channel, core).filter(ImageFilter.GaussianBlur(2))
+        for channel in image.convert("RGB").split()
+    ]
+    rgb = image.convert("RGB")
+    pixels = rgb.load()
+    weights = weight.load()
+    opacity = alpha.load()
+    blurred = [channel.load() for channel in channels]
+    for y in range(image.height):
+        for x in range(image.width):
+            a, w = opacity[x, y], weights[x, y]
+            if 8 < a < 245 and w >= 12:
+                strength = min(0.85, (255 - a) / 180 + 0.15)
+                original = pixels[x, y]
+                nearby = [min(255, round(channel[x, y] * 255 / w)) for channel in blurred]
+                pixels[x, y] = tuple(round(v * (1 - strength) + n * strength)
+                                     for v, n in zip(original, nearby))
+    # Keep opaque interiors and fine hair; reduce only low-opacity fringe.
+    cleaned = alpha.point(lambda a: 0 if a <= 12 else min(255, round((a - 12) * 255 / 233)))
+    result = rgb.convert("RGBA")
+    result.putalpha(cleaned)
+    return result
+
+
+def enhance_portrait(image):
+    """Balanced light and colour without changing identity or facial geometry."""
+    alpha = image.getchannel("A")
+    rgb = image.convert("RGB")
+    core = alpha.point(lambda a: 255 if a >= 235 else 0)
+    if not core.getbbox():
+        return image
+    luminance = ImageStat.Stat(rgb.convert("L"), mask=core).mean[0]
+    if luminance < 115:
+        rgb = ImageEnhance.Brightness(rgb).enhance(min(1.18, 120 / max(1, luminance)))
+    elif luminance > 205:
+        rgb = ImageEnhance.Brightness(rgb).enhance(max(0.92, 198 / luminance))
+    # Contrast about foreground luminance, not transparent background pixels.
+    rgb = rgb.point(lambda v: max(0, min(255, round(luminance + (v - luminance) * 1.06))))
+    rgb = ImageEnhance.Color(rgb).enhance(1.04)
+    # Restrict enhancement to the foreground interior to avoid new edge halos.
+    interior = core.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.GaussianBlur(0.7))
+    result = Image.composite(rgb, image.convert("RGB"), interior).convert("RGBA")
+    result.putalpha(alpha)
+    return result
+
+
 def soften_skin(image, strength):
     """Conservative skin-tone smoothing in the upper portrait; no face-shape changes."""
     if not strength:
@@ -40,16 +99,17 @@ def soften_skin(image, strength):
     width, height = image.size
     mask = Image.new("L", image.size, 0)
     mask_pixels = mask.load()
+    alpha_pixels = image.getchannel("A").load()
     # Limit to the upper portrait and plausible skin chroma; preserve eyes and sharp edges.
     for y in range(int(height * 0.68)):
         for x in range(width):
             _y, cb, cr = pixels[x, y]
-            if 75 <= cb <= 135 and 130 <= cr <= 180 and _y > 45:
+            if 75 <= cb <= 135 and 130 <= cr <= 180 and _y > 45 and alpha_pixels[x, y] >= 235:
                 mask_pixels[x, y] = 255
     mask = mask.filter(ImageFilter.GaussianBlur(radius=max(1, width // 180)))
-    softened = rgb.filter(ImageFilter.GaussianBlur(radius=max(0.5, width / 350)))
+    softened = rgb.filter(ImageFilter.GaussianBlur(radius=max(0.8, width / 260)))
     # Strongest slider value remains moderate to avoid an artificial appearance.
-    mask = mask.point(lambda p: round(p * (strength / 100) * 0.65))
+    mask = mask.point(lambda p: round(p * (strength / 100) * 0.78))
     blended = Image.composite(softened, rgb, mask).convert("RGBA")
     blended.putalpha(image.getchannel("A"))
     return blended
@@ -150,20 +210,18 @@ def make_photo(data, background, size_key, smooth=0, brightness=0, face=None, zo
     fitted = (ImageOps.fit(cutout, dimensions, method=Image.Resampling.LANCZOS)
               if manual_crop else crop_around_face(cutout, dimensions, face, zoom, shift_x, shift_y)
               if face is not None else crop_head_and_chest(cutout, dimensions))
+    fitted = refine_cutout_edges(fitted)
     if auto_enhance:
-        from PIL import ImageStat
-        rgb = fitted.convert("RGB")
-        luminance = ImageStat.Stat(rgb.convert("L")).mean[0]
-        if luminance < 105:
-            rgb = ImageEnhance.Brightness(rgb).enhance(min(1.20, 115 / max(1, luminance)))
-        elif luminance > 205:
-            rgb = ImageEnhance.Brightness(rgb).enhance(max(0.90, 195 / luminance))
-        rgb = ImageEnhance.Contrast(rgb).enhance(1.035)
-        alpha = fitted.getchannel("A")
-        fitted = rgb.convert("RGBA")
-        fitted.putalpha(alpha)
-        smooth = max(smooth, 12)
+        fitted = enhance_portrait(fitted)
+        smooth = max(smooth, 35)
     fitted = soften_skin(fitted, smooth)
+    if auto_enhance:
+        alpha = fitted.getchannel("A")
+        rgb = fitted.convert("RGB")
+        sharp = rgb.filter(ImageFilter.UnsharpMask(radius=0.9, percent=65, threshold=4))
+        interior = alpha.point(lambda a: 255 if a >= 235 else 0).filter(ImageFilter.MinFilter(5))
+        fitted = Image.composite(sharp, rgb, interior).convert("RGBA")
+        fitted.putalpha(alpha)
     if brightness:
         soften_skin_alpha = fitted.getchannel("A")
         adjusted_rgb = ImageEnhance.Brightness(fitted.convert("RGB")).enhance(1 + brightness / 100)
