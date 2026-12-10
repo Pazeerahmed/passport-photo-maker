@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const canvas = $('cropCanvas'), ctx = canvas.getContext('2d');
 const ratios = {'35x45':35/45,'2x2':1,'25x35':25/35};
-let bitmap=null, box=null, drag=null, uploadUrl=null, outputUrl=null, version=0, busy=false;
+let bitmap=null, box=null, drag=null, uploadUrl=null, outputUrl=null, beforeUrl=null, version=0, busy=false;
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 function step(n){
   document.querySelectorAll('[data-step]').forEach(el=>el.hidden=Number(el.dataset.step)!==n);
@@ -13,6 +13,8 @@ function step(n){
   window.scrollTo({top:0,behavior:'auto'});
 }
 function clearOutput(){
+  if(beforeUrl)URL.revokeObjectURL(beforeUrl);
+  beforeUrl=null;$('beforeResult').removeAttribute('src');$('beforeResult').hidden=true;
   if(outputUrl)URL.revokeObjectURL(outputUrl);
   outputUrl=null; $('result').removeAttribute('src'); $('result').hidden=true;
   $('download').removeAttribute('href');
@@ -81,7 +83,7 @@ canvas.addEventListener('keydown',e=>{
 });
 async function loadFile(file){
   if(!file||busy)return;
-  const current=++version;clearUpload();
+  const current=++version;clearUpload();$('autoStatus').textContent='';$('retryAuto').hidden=true;
   $('fileName').textContent='Opening photo…';
   if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>12*1024*1024){
     $('fileName').textContent='Choose a JPG, PNG or WEBP image up to 12 MB.';return;
@@ -97,6 +99,7 @@ async function loadFile(file){
     resetBox();uploadUrl=URL.createObjectURL(file);
     $('uploadPreview').src=uploadUrl;$('uploadPreview').hidden=false;
     $('fileName').textContent=file.name;$('uploadNext').disabled=false;
+    await generatePhoto(true);
   }catch(err){if(current===version){clearUpload();$('fileName').textContent=err.message||'Could not open photo.';}}
 }
 $('photoInput').addEventListener('change',e=>loadFile(e.target.files[0]));
@@ -108,45 +111,62 @@ $('backgroundNext').addEventListener('click',()=>step(4));
 document.querySelectorAll('[data-back]').forEach(el=>el.addEventListener('click',()=>{if(!busy){clearOutput();step(Number(el.dataset.back));}}));
 $('size').addEventListener('change',resetBox);
 $('resetCrop').addEventListener('click',resetBox);
-for(const id of ['smooth','brightness'])$(id).addEventListener('input',()=>{$(id+'Value').textContent=$(id).value+'%';});
-$('generate').addEventListener('click',async()=>{
+for(const id of ['smooth','brightness','beauty'])$(id).addEventListener('input',()=>{$(id+'Value').textContent=$(id).value+'%';});
+async function generatePhoto(automatic=false){
   if(!bitmap||!box||busy)return;
   busy=true;clearOutput();
   const button=$('generate'),backs=document.querySelectorAll('[data-back]');
+  const status=automatic?$('autoStatus'):$('processStatus');
+  $('photoInput').disabled=true;$('uploadNext').disabled=true;$('retryAuto').hidden=true;
   button.disabled=true;backs.forEach(el=>el.disabled=true);
-  $('processStatus').textContent='Removing background. First request may take longer…';
+  status.textContent='AI is preparing your portrait: framing, background and lighting. First request may take longer…';
   const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),150000);
   try{
     const sx=bitmap.width/canvas.width,sy=bitmap.height/canvas.height;
-    const w=box.w*sx,h=box.h*sy,scale=Math.min(1,1600/Math.max(w,h));
+    const w=automatic?bitmap.width:box.w*sx,h=automatic?bitmap.height:box.h*sy,scale=Math.min(1,1600/Math.max(w,h));
     const cropped=document.createElement('canvas');
     cropped.width=Math.max(1,Math.round(w*scale));cropped.height=Math.max(1,Math.round(h*scale));
     const cropCtx=cropped.getContext('2d');cropCtx.fillStyle='white';cropCtx.fillRect(0,0,cropped.width,cropped.height);
-    cropCtx.drawImage(bitmap,box.x*sx,box.y*sy,w,h,0,0,cropped.width,cropped.height);
+    cropCtx.drawImage(bitmap,automatic?0:box.x*sx,automatic?0:box.y*sy,w,h,0,0,cropped.width,cropped.height);
     const blob=await new Promise(resolve=>cropped.toBlob(resolve,'image/jpeg',.94));
     if(!blob)throw Error('Could not export the crop.');
+    beforeUrl=URL.createObjectURL(blob);$('beforeResult').src=beforeUrl;
     const body=new FormData();
     const background=document.querySelector('input[name="background"]:checked').value,size=$('size').value;
-    body.append('photo',blob,'cropped.jpg');body.append('manual_crop','true');
+    body.append('photo',blob,'cropped.jpg');body.append('manual_crop',String(!automatic));
     body.append('background',background);body.append('size',size);
     body.append('smooth',$('smooth').value);body.append('brightness',$('brightness').value);
     body.append('auto_enhance',String($('autoEnhance').checked));
+    body.append('beauty',$('beauty').value);
     const response=await fetch('/api/process',{method:'POST',body,signal:controller.signal});
     if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.error||'Processing failed (HTTP '+response.status+'). Try again.');}
     if(!response.headers.get('content-type')?.includes('image/jpeg'))throw Error('Server did not return a JPEG.');
     outputUrl=URL.createObjectURL(await response.blob());
     $('result').src=outputUrl;await $('result').decode();
-    $('result').hidden=false;$('download').href=outputUrl;
+    showComparison(false);$('download').href=outputUrl;
     $('download').download='passport-'+background+'-'+size+'.jpg';
-    $('processStatus').textContent='';step(5);
-  }catch(err){clearOutput();$('processStatus').textContent=err.name==='AbortError'?'Server timed out. Please retry.':err.message||'Photo processing failed.';}
-  finally{clearTimeout(timer);busy=false;button.disabled=false;backs.forEach(el=>el.disabled=false);}
-});
+    status.textContent='';step(5);
+  }catch(err){clearOutput();status.textContent=err.name==='AbortError'?'Server timed out. Please retry.':err.message||'Photo processing failed.';if(automatic)$('retryAuto').hidden=false;}
+  finally{clearTimeout(timer);busy=false;button.disabled=false;backs.forEach(el=>el.disabled=false);$('photoInput').disabled=false;$('uploadNext').disabled=!bitmap;}
+}
+$('generate').addEventListener('click',()=>generatePhoto(false));
+$('retryAuto').addEventListener('click',()=>generatePhoto(true));
+function showComparison(before){
+  if(!outputUrl||!beforeUrl)return;
+  $('result').hidden=before;$('beforeResult').hidden=!before;
+  for(const [id,active] of [['showBefore',before],['showAfter',!before]]){
+    $(id).setAttribute('aria-pressed',String(active));
+    $(id).classList.toggle('primary',active);$(id).classList.toggle('secondary',!active);
+  }
+  $('compareLabel').textContent=(before?'Original input, before background removal.':'Generated result.')+' Download always saves the generated JPEG.';
+}
+$('showBefore').addEventListener('click',()=>showComparison(true));
+$('showAfter').addEventListener('click',()=>showComparison(false));
 $('startOver').addEventListener('click',()=>{
   if(busy)return;
-  version++;clearUpload();$('photoInput').value='';$('fileName').textContent='';
+  version++;clearUpload();$('photoInput').value='';$('fileName').textContent='';$('autoStatus').textContent='';$('retryAuto').hidden=true;
   $('size').value='35x45';document.querySelector('input[name="background"][value="blue"]').checked=true;
   for(const id of ['smooth','brightness']){$(id).value=0;$(id+'Value').textContent='0%';}
-  $('autoEnhance').checked=true;$('processStatus').textContent='';step(1);
+  $('beauty').value=65;$('beautyValue').textContent='65%';$('autoEnhance').checked=true;$('processStatus').textContent='';step(1);
 });
 step(1);

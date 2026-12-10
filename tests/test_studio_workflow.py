@@ -15,7 +15,7 @@ class StudioWorkflowTest(unittest.TestCase):
         response = self.client.get('/')
         self.assertEqual(response.status_code, 200)
         for name in ('uploadNext', 'cropNext', 'backgroundNext', 'generate',
-                     'startOver', 'cropCanvas', 'processStatus', 'download'):
+                     'startOver', 'cropCanvas', 'processStatus', 'download', 'beauty', 'showBefore', 'showAfter', 'autoStatus', 'retryAuto'):
             self.assertIn(('id="' + name + '"').encode(), response.data)
 
     def test_manual_crop_outputs(self):
@@ -82,6 +82,41 @@ class StudioWorkflowTest(unittest.TestCase):
         after = result.getpixel((24, 20))
         self.assertLess(after[0]-after[1], before[0]-before[1])
         self.assertEqual(result.getchannel('A').tobytes(), image.getchannel('A').tobytes())
+
+    def test_strength_zero_preserves_pixels(self):
+        image = Image.new('RGBA', (48, 48), (160, 95, 70, 255))
+        self.assertEqual(enhance_portrait(image, 0).tobytes(), image.tobytes())
+
+    def test_adaptive_shadows(self):
+        image = Image.new('RGBA', (80, 80), (180, 125, 100, 255))
+        image.paste((115, 75, 60, 255), (0, 0, 40, 80))
+        result = enhance_portrait(image, 100)
+        self.assertGreater(sum(result.getpixel((15, 25))[:3]), sum(image.getpixel((15, 25))[:3]))
+        self.assertEqual(result.getchannel('A').tobytes(), image.getchannel('A').tobytes())
+
+    def test_automatic_portrait_api(self):
+        # Synthetic cutout tests framing and retouch integration without model downloads.
+        fake = types.SimpleNamespace(new_session=lambda name: object(),
+                                     remove=lambda image, session: image)
+        source = Image.new('RGBA', (400, 800), (0, 0, 0, 0))
+        source.paste((150, 105, 75, 255), (150, 90, 250, 230))
+        source.paste((30, 40, 50, 255), (100, 230, 300, 720))
+        data = io.BytesIO()
+        source.save(data, 'PNG')
+        data.seek(0)
+        background_session.cache_clear()
+        try:
+            with patch.dict(sys.modules, {'rembg': fake}):
+                response = self.client.post('/api/process', data={
+                    'photo': (data, 'portrait.png'), 'manual_crop': 'false',
+                    'auto_enhance': 'true', 'beauty': '65', 'size': '35x45',
+                    'background': 'blue'})
+                self.assertEqual(response.status_code, 200)
+                with Image.open(io.BytesIO(response.data)) as result:
+                    self.assertEqual(result.size, (413, 531))
+                    self.assertEqual(result.info.get('dpi'), (300, 300))
+        finally:
+            background_session.cache_clear()
 
     def test_missing_photo(self):
         self.assertEqual(self.client.post('/api/process').status_code, 400)
