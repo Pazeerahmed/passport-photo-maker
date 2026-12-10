@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const canvas = $('cropCanvas'), ctx = canvas.getContext('2d');
 const ratios = {'35x45':35/45,'2x2':1,'25x35':25/35};
-let bitmap=null, box=null, drag=null, uploadUrl=null, outputUrl=null, version=0, busy=false;
+let bitmap=null, box=null, drag=null, uploadUrl=null, outputUrl=null, beforeUrl=null, version=0, busy=false;
 const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 function step(n){
   document.querySelectorAll('[data-step]').forEach(el=>el.hidden=Number(el.dataset.step)!==n);
@@ -13,6 +13,8 @@ function step(n){
   window.scrollTo({top:0,behavior:'auto'});
 }
 function clearOutput(){
+  if(beforeUrl)URL.revokeObjectURL(beforeUrl);
+  beforeUrl=null;$('beforeResult').removeAttribute('src');$('beforeResult').hidden=true;
   if(outputUrl)URL.revokeObjectURL(outputUrl);
   outputUrl=null; $('result').removeAttribute('src'); $('result').hidden=true;
   $('download').removeAttribute('href');
@@ -108,7 +110,7 @@ $('backgroundNext').addEventListener('click',()=>step(4));
 document.querySelectorAll('[data-back]').forEach(el=>el.addEventListener('click',()=>{if(!busy){clearOutput();step(Number(el.dataset.back));}}));
 $('size').addEventListener('change',resetBox);
 $('resetCrop').addEventListener('click',resetBox);
-for(const id of ['smooth','brightness'])$(id).addEventListener('input',()=>{$(id+'Value').textContent=$(id).value+'%';});
+for(const id of ['smooth','brightness','beauty'])$(id).addEventListener('input',()=>{$(id+'Value').textContent=$(id).value+'%';});
 $('generate').addEventListener('click',async()=>{
   if(!bitmap||!box||busy)return;
   busy=true;clearOutput();
@@ -125,28 +127,41 @@ $('generate').addEventListener('click',async()=>{
     cropCtx.drawImage(bitmap,box.x*sx,box.y*sy,w,h,0,0,cropped.width,cropped.height);
     const blob=await new Promise(resolve=>cropped.toBlob(resolve,'image/jpeg',.94));
     if(!blob)throw Error('Could not export the crop.');
+    beforeUrl=URL.createObjectURL(blob);$('beforeResult').src=beforeUrl;
     const body=new FormData();
     const background=document.querySelector('input[name="background"]:checked').value,size=$('size').value;
     body.append('photo',blob,'cropped.jpg');body.append('manual_crop','true');
     body.append('background',background);body.append('size',size);
     body.append('smooth',$('smooth').value);body.append('brightness',$('brightness').value);
     body.append('auto_enhance',String($('autoEnhance').checked));
+    body.append('beauty',$('beauty').value);
     const response=await fetch('/api/process',{method:'POST',body,signal:controller.signal});
     if(!response.ok){const error=await response.json().catch(()=>({}));throw Error(error.error||'Processing failed (HTTP '+response.status+'). Try again.');}
     if(!response.headers.get('content-type')?.includes('image/jpeg'))throw Error('Server did not return a JPEG.');
     outputUrl=URL.createObjectURL(await response.blob());
     $('result').src=outputUrl;await $('result').decode();
-    $('result').hidden=false;$('download').href=outputUrl;
+    showComparison(false);$('download').href=outputUrl;
     $('download').download='passport-'+background+'-'+size+'.jpg';
     $('processStatus').textContent='';step(5);
   }catch(err){clearOutput();$('processStatus').textContent=err.name==='AbortError'?'Server timed out. Please retry.':err.message||'Photo processing failed.';}
   finally{clearTimeout(timer);busy=false;button.disabled=false;backs.forEach(el=>el.disabled=false);}
 });
+function showComparison(before){
+  if(!outputUrl||!beforeUrl)return;
+  $('result').hidden=before;$('beforeResult').hidden=!before;
+  for(const [id,active] of [['showBefore',before],['showAfter',!before]]){
+    $(id).setAttribute('aria-pressed',String(active));
+    $(id).classList.toggle('primary',active);$(id).classList.toggle('secondary',!active);
+  }
+  $('compareLabel').textContent=(before?'Original crop, before background removal.':'Generated result.')+' Download always saves the generated JPEG.';
+}
+$('showBefore').addEventListener('click',()=>showComparison(true));
+$('showAfter').addEventListener('click',()=>showComparison(false));
 $('startOver').addEventListener('click',()=>{
   if(busy)return;
   version++;clearUpload();$('photoInput').value='';$('fileName').textContent='';
   $('size').value='35x45';document.querySelector('input[name="background"][value="blue"]').checked=true;
   for(const id of ['smooth','brightness']){$(id).value=0;$(id+'Value').textContent='0%';}
-  $('autoEnhance').checked=true;$('processStatus').textContent='';step(1);
+  $('beauty').value=65;$('beautyValue').textContent='65%';$('autoEnhance').checked=true;$('processStatus').textContent='';step(1);
 });
 step(1);
