@@ -10,16 +10,16 @@
 <body>
 <header class="nav"><div class="brand"><span class="logo">▣</span> Passport<span>Studio</span></div><span class="nav-tag">FREE ONLINE TOOL</span></header>
 <main>
-<section class="hero"><span class="eyebrow">AI-POWERED PHOTO EDITOR</span><h1>Passport photos,<br><em>made simple.</em></h1><p>Crop your portrait, remove its background and download a high-quality passport-size photo.</p></section>
+<section class="hero"><span class="eyebrow">AI-POWERED PHOTO EDITOR</span><h1>Passport photos,<br><em>made simple.</em></h1><p>Upload once. Automatically frame your portrait, remove the background, enhance lighting and prepare your passport photo.</p></section>
 <div class="steps" aria-label="Progress"><span class="active">1 Upload</span><span>2 Crop</span><span>3 Color</span><span>4 Generate</span><span>5 Download</span></div>
 <section class="studio" aria-label="Passport photo editor">
 <noscript>Enable JavaScript to use the photo editor.</noscript>
 <section class="editor" data-step="1">
-<h2>1. Upload your photo</h2><p>Choose a clear, front-facing portrait.</p>
+<h2>Upload your photo</h2><p>Choose a clear, front-facing portrait with one person. Processing starts automatically. Default: blue background, 35 × 45 mm, natural enhancement.</p>
 <label class="dropzone" id="dropzone" for="photoInput"><span class="upload-icon">↑</span><strong>Choose or drop a photo</strong><small>JPG, PNG or WEBP · up to 12 MB</small></label>
 <input type="file" id="photoInput" accept="image/jpeg,image/png,image/webp" class="file-input">
 <p id="fileName" role="status"></p><img id="uploadPreview" alt="Uploaded portrait" hidden>
-<div class="actions"><button class="primary" id="uploadNext" disabled>Continue to crop</button></div>
+<p id="autoStatus" role="status" aria-live="polite"></p><div class="actions"><button class="primary" id="retryAuto" hidden>Retry automatic photo</button><button class="secondary" id="uploadNext" disabled>Manual editing (optional)</button></div>
 </section>
 <section class="editor" data-step="2" hidden>
 <h2>2. Crop your photo</h2><p>Drag inside the rectangle to move it, or drag its blue corner to resize. Keep your head and shoulders visible.</p>
@@ -38,17 +38,17 @@
 <div class="control-row"><label for="smooth">Skin smoothing <output id="smoothValue">0%</output></label><input type="range" id="smooth" min="0" max="100" value="0" step="5"></div>
 <div class="control-row"><label for="brightness">Brightness <output id="brightnessValue">0%</output></label><input type="range" id="brightness" min="-50" max="50" value="0" step="5"></div>
 <label><input type="checkbox" id="autoEnhance" checked> Natural face cleanup and lighting</label>
-<div class="control-row"><label for="beauty">Studio enhancement strength <output id="beautyValue">65%</output></label><input type="range" id="beauty" min="0" max="100" value="65" step="5"><p class="retouch-note">Balances shadows and shine, softens minor blemishes and preserves facial features. Set to zero or disable enhancement for an unretouched portrait.</p></div>
+<div class="control-row"><label for="beauty">Studio enhancement strength <output id="beautyValue">65%</output></label><input type="range" id="beauty" min="0" max="100" value="65" step="5"><p class="retouch-note">Balances shadows and shine, softens minor blemishes and preserves facial features. Set to zero and reset the other adjustments to avoid facial retouching.</p></div>
 <button id="generate" type="button">Generate passport photo</button>
 <p id="processStatus" role="status" aria-live="polite"></p>
 <div class="actions"><button class="secondary" data-back="3">Back</button></div>
 </section>
 <section class="editor" data-step="5" hidden>
-<h2>5. Download your photo</h2><p>Inspect your result before using it. JPEG · 300 DPI.</p>
-<div class="actions compare-actions"><button type="button" class="secondary" id="showBefore" aria-pressed="false">Original crop</button><button type="button" class="primary" id="showAfter" aria-pressed="true">Enhanced result</button></div>
-<div class="result-stage"><img id="result" alt="Generated passport photo" hidden><img id="beforeResult" alt="Original cropped photo before processing" hidden></div><p id="compareLabel" aria-live="polite">Enhanced result. Download always saves the generated JPEG.</p>
+<h2>Your passport photo is ready</h2><p>Inspect your result before using it. JPEG · 300 DPI.</p>
+<div class="actions compare-actions"><button type="button" class="secondary" id="showBefore" aria-pressed="false">Original photo</button><button type="button" class="primary" id="showAfter" aria-pressed="true">Enhanced result</button></div>
+<div class="result-stage"><img id="result" alt="Generated passport photo" hidden><img id="beforeResult" alt="Original photo before processing" hidden></div><p id="compareLabel" aria-live="polite">Enhanced result. Download always saves the generated JPEG.</p>
 <a class="download" id="download" download="passport-photo.jpg">Download passport photo</a>
-<div class="actions"><button class="secondary" data-back="4">Edit again</button><button class="primary" id="startOver">Start over</button></div>
+<div class="actions"><button class="secondary" data-back="2">Manual editing</button><button class="primary" id="startOver">Start over</button></div>
 </section>
 </section>
 <p class="disclaimer">Passport rules vary by country. Verify the required size, framing and background with your issuing authority. Photos are processed in memory by the application.</p>
