@@ -65,6 +65,24 @@ class StudioWorkflowTest(unittest.TestCase):
         self.assertEqual(result.getchannel('A').tobytes(), image.getchannel('A').tobytes())
         self.assertGreater(result.getpixel((20, 20))[0], 120)
 
+    def test_near_opaque_pale_hair_fringe(self):
+        image = Image.new('RGBA', (48, 48), (255, 255, 255, 0))
+        image.paste((30, 24, 20, 255), (12, 12, 36, 36))
+        image.paste((220, 220, 215, 250), (12, 14, 13, 34))
+        result = refine_cutout_edges(image)
+        self.assertLess(result.getpixel((12, 24))[0], 150)
+        self.assertLess(result.getpixel((12, 24))[3], 250)
+        self.assertEqual(result.getpixel((24, 24)), (30, 24, 20, 255))
+
+    def test_red_skin_correction(self):
+        image = Image.new('RGBA', (48, 48), (0, 0, 0, 0))
+        image.paste((210, 125, 105, 255), (10, 10, 38, 38))
+        result = enhance_portrait(image)
+        before = image.getpixel((24, 20))
+        after = result.getpixel((24, 20))
+        self.assertLess(after[0]-after[1], before[0]-before[1])
+        self.assertEqual(result.getchannel('A').tobytes(), image.getchannel('A').tobytes())
+
     def test_missing_photo(self):
         self.assertEqual(self.client.post('/api/process').status_code, 400)
 
